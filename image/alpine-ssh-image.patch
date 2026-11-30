@@ -1,3 +1,19 @@
+diff --git a/guest/distro/alpine/build.sh b/guest/distro/alpine/build.sh
+--- a/guest/distro/alpine/build.sh
++++ b/guest/distro/alpine/build.sh
+@@ -119,3 +119,11 @@
+ fi
+-
++
++# install_tree strips source headers; copy the prebuilt binary and license
++# directly so both are preserved verbatim.
++if [ -n "${KW_PSI_ROOT:-}" ]; then
++	install -D -m 0755 "$KW_PSI_ROOT/usr/bin/psi" "$stage/usr/bin/psi"
++	install -D -m 0644 "$KW_PSI_ROOT/usr/share/licenses/psi/LICENSE" \
++		"$stage/usr/share/licenses/psi/LICENSE"
++fi
++
+ distro_images alpine "$stage" "$ALPINE_TARBALL" "alpine-$ALPINE_VERSION" "${user_owner[@]}"
 diff --git a/guest/distro/alpine/pins.sh b/guest/distro/alpine/pins.sh
 index 0e0b9c4..29effa5 100644
 --- a/guest/distro/alpine/pins.sh

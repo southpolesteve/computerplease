@@ -122,6 +122,12 @@ test ! -e {directory}/{other}
 cat /proc/sys/kernel/random/boot_id
 cat {directory}/{key}
 echo peer-marker-absent
+if command -v agent >/dev/null; then
+    echo 'Legacy agent command is still installed' >&2
+    exit 1
+fi
+psi --version
+test "$(psi --eval 'return 6 * 7')" = 42
 codex --version
 /opt/codex/codex-resources/bwrap --version
 """
@@ -142,6 +148,6 @@ if args.phase == "before":
     state.write_text(json.dumps(record))
     result = connect("a", tty=True, data=b'echo "Bash $BASH_VERSION"\nexit\n')
     text = result.stdout.decode()
-    if result.returncode or "same persistent disk" not in text or "codex login --device-auth" not in text or not re.search(r"Bash [0-9]", text):
+    if result.returncode or "same persistent disk" not in text or "Try: psi --version" not in text or not re.search(r"Bash [0-9]", text):
         raise SystemExit("Interactive login check failed")
-    print(*[line for line in text.splitlines() if line.startswith(("Welcome", "Codex", "Bash "))], sep="\n")
+    print(*[line for line in text.splitlines() if line.startswith(("Welcome", "Try: psi", "Bash "))], sep="\n")

@@ -19,16 +19,13 @@ Spectrum TCP :22
 
 [Spectrum](https://developers.cloudflare.com/spectrum/how-to/route-tcp-traffic-to-a-worker/) accepts raw TCP on `ssh.computerplease.dev:22` and hands it to this Worker. The Worker’s `connect()` handler speaks SSH, verifies the client key, and sends the session to `VM.idFromName(fingerprint)`. That Durable Object boots a 64 MiB guest with a 128 MiB disk. There is also a WebSocket fallback at `/ws` for when raw TCP isn’t available (`scripts/ssh-proxy.mjs`).
 
-## The `agent` command
+## The `psi` command
 
-Most coding agents won’t fit in 64 MB of RAM. But the kernel is just running inside a Worker, so a guest command can be a shim that calls out to the JavaScript host. `agent` is the first of those: [Pi Durable](https://github.com/earendil-works/pi) running on [Workers AI](https://developers.cloudflare.com/workers-ai/) in the same Durable Object.
+[psi](https://psicode.ai) replaces the old `agent` command and runs directly in the 64 MiB Alpine guest. Try `psi --version` or `psi --eval 'return 6 * 7'` without credentials. For a hosted model, configure your own [provider credentials](https://github.com/siraben/psi/blob/v0.4.0/docs/providers.md) in the guest, then start `psi` interactively or run a single turn:
 
 ```sh
-agent "create hello.py that prints the date and run it"
-agent -c "now make it print UTC"
+psi --model=openrouter/openai/gpt-6-luna --agent='Create hello.py that prints the date'
 ```
-
-The model and its credentials never enter the VM. This flips the usual Workers model: the host is JavaScript, and the guest is native Linux running on a wasm CPU.
 
 Codex is also on the program volume if you bring your own OpenAI API key. A signed-in ChatGPT session from a Worker hits a 403, so don’t expect that path to work as-is.
 
@@ -47,7 +44,6 @@ If you deploy your own copy, generate a CA with `scripts/gen-mitm-ca.sh` and put
 | Sessions | Two per VM |
 | New machines | 4 verified new keys per source IP per hour, 500 machines total |
 | Session time | 15 s to authenticate, 30 s to request a session, 2 minutes for first boot, 15 minutes idle, 1 hour lifetime |
-| `agent` | 30 prompts/hour and 150/day per machine, 16 tool turns per prompt, 12 KB of tool output, 60 s default / 300 s max command timeout |
 | Egress | Public IPv4 TCP ports 80 and 443, capped concurrent guest sockets |
 
 unkernel supports one live kernel per isolate thread. If another tenant is already running in the same isolate, a cold start waits briefly and then exits 75.
@@ -105,7 +101,7 @@ ssh -p 2222 -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes \
 
 ## Rebuild the Alpine image
 
-`image/alpine-ssh.erofs` is a build artifact you produce; it is not in this repo. To build it, you need Linux with Node 24, Zig 0.16, and the [unkernel distro build tools](https://github.com/pithings/unkernel/blob/df6d726/guest/README.md). The patch adds dropbear, bash, and `kw-sshd` to Alpine. The pinned npm package supplies the base kernel used to run Alpine’s package installer, and APK verifies the packages by SHA-256 and Alpine signature.
+`image/alpine-ssh.erofs` is a build artifact you produce; it is not in this repo. To build it, you need Linux with Node 24, Zig 0.16, and the [unkernel distro build tools](https://github.com/pithings/unkernel/blob/df6d726/guest/README.md). The patch adds dropbear, bash, and `kw-sshd` to Alpine. Installing `psi` requires Nix with flakes enabled. The pinned Cosmopolitan build includes arm64 and can be built on x86-64 Linux without an arm64 builder. The pinned npm package supplies the base kernel used to run Alpine’s package installer, and APK verifies the packages by SHA-256 and Alpine signature.
 
 ```sh
 project=$(pwd)
@@ -116,7 +112,9 @@ cd .local/unkernel-image
 git checkout --detach df6d726178d9f37b141a8f3af5f355cc36590f67
 git apply "$project/image/alpine-ssh-image.patch"
 install -D -m 0755 "$project/image/kw-sshd" guest/distro/alpine/rootfs/usr/sbin/kw-sshd
-KW_BASE_OUT="$project/node_modules/unkernel/dist" \
+mkdir -p "$project/.local/psi-root"
+sh "$project/image/install-psi.sh" "$project/.local/psi-root"
+KW_PSI_ROOT="$project/.local/psi-root" KW_BASE_OUT="$project/node_modules/unkernel/dist" \
   KW_DISTRO_FORMATS=erofs guest/build.sh distro alpine
 install -m 0644 vendor/build/distro/alpine.erofs "$project/image/alpine-ssh.erofs"
 ```
@@ -127,7 +125,7 @@ The Worker also pulls `unkernel.wasm` from the `unkernel` npm package at install
 
 ## A note on `Atomics.waitAsync`
 
-unkernel can wake a short `poll_oneoff` wait through `Atomics.waitAsync`. In workerd that promise sometimes settles outside a request, and the wait’s own `clearTimeout` then throws “Disallowed operation called within global scope”, which freezes the guest. `src/host/wait-async.ts` drops those out-of-request waitAsync results and lets the regular timer finish the wait. Worth reporting upstream.
+unkernel can wake a short `poll_oneoff` wait through `Atomics.waitAsync`. In workerd that promise sometimes settles outside a request, and the wait’s own `clearTimeout` then throws “Disallowed operation called within global scope”, which freezes the guest. `src/wait-async.ts` drops those out-of-request waitAsync results and lets the regular timer finish the wait. Worth reporting upstream.
 
 ## License
 
@@ -135,6 +133,7 @@ This project's own code is [MIT](LICENSE), Copyright 2026 Steve Faulkner.
 
 These files keep their original licenses:
 
+- [psi](https://github.com/siraben/psi) is MIT-licensed; its license is installed in the guest at `/usr/share/licenses/psi/LICENSE`.
 - `image/kw-sshd` is GPL-2.0-or-later, Copyright Pooya Parsa.
 - `image/alpine-ssh-image.patch` is a patch against [unkernel](https://github.com/pithings/unkernel), which is dual-licensed MIT AND GPL-2.0-only.
 - The fonts in `src/site/media` are SIL Open Font License (see the license files next to them).

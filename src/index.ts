@@ -12,8 +12,6 @@ export interface Env {
 	GATEWAY_HOST_KEY: string;
 	MITM_CA_KEY: string;
 	ADMIN_TOKEN?: string;
-	AI: Ai;
-	AGENT_MODEL?: string;
 }
 
 export default {

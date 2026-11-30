@@ -4,8 +4,7 @@
 // clean-up (clearTimeout) throws "Disallowed operation called within global
 // scope". That leaves the wait marked finished but never resolved: the
 // kernel stops for good (stats frozen, idleWake null, kwtty on vsock 1022
-// never answers) until the machine is restarted. Host commands hit this
-// often, because their output and spawns wake the guest in quick bursts.
+// never answers) until the machine is restarted.
 //
 // Drop waitAsync results that arrive outside a request; the setTimeout that
 // poll_oneoff always arms with the short wait finishes it instead. (Deleting

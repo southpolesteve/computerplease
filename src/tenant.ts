@@ -6,7 +6,7 @@ import { DataDisk, ioStats } from "./data-disk";
 import { GuestNetwork } from "./network";
 import { CA_CERT_PEM } from "./leaf-cert";
 import { ProgramVolume } from "./program-disk";
-import { hostBridge, hostCommands, runHostJob, type HostBridge } from "./host";
+import "./wait-async";
 import type { Env } from "./index";
 
 if (!("location" in globalThis)) {
@@ -23,8 +23,7 @@ export interface ShellOptions {
 }
 
 const welcome = "Welcome to your Alpine VM. Your SSH key opens this same persistent disk.\r\n" +
-	"Try: agent \"create hello.py that prints the date and run it\"  (agent -c continues)\r\n" +
-	"The agent runs on Workers AI outside this VM. No API key needed.\r\n";
+	"Try: psi --version  (psi runs inside this VM; bring your own provider credentials)\r\n";
 
 // unkernel supports one running kernel per thread. Cloudflare may place
 // several VM objects in one JS isolate. Keep only capacity metadata here.
@@ -64,7 +63,6 @@ async function startMachine(ctx: DurableObjectState, env: Env) {
 // The program volume of each running kernel, for GuestSession.read().
 const volumes = new WeakMap<KernelInstance, ProgramVolume>();
 const networks = new WeakMap<KernelInstance, GuestNetwork>();
-const bridges = new WeakMap<KernelInstance, HostBridge>();
 
 // Boot phase marks. Workers' clock advances only across I/O, so CPU-bound
 // phases read as zero here; wall-clock totals come from the SSH client.
@@ -86,7 +84,6 @@ async function boot(ctx: DurableObjectState, env: Env) {
 	const fetched = await programs.prepare();
 	mark(t0, `program volume ready (${fetched} chunks fetched)`);
 	let net: GuestNetwork | undefined;
-	const host = hostBridge(ctx, env);
 	// Local workerd occasionally leaves a cold guest without a responsive
 	// kwtty service. Retry only this idempotent setup, before accepting the
 	// user's command. Stop the old writer before reopening its disk.
@@ -96,7 +93,6 @@ async function boot(ctx: DurableObjectState, env: Env) {
 			distro: new BaseDisk({ size: base.length, read: (at, n) => base.subarray(at, at + n) }),
 			disks: [disk, programs.disk],
 			net: (net = new GuestNetwork(env.MITM_CA_KEY)),
-			commands: host.commands(hostCommands),
 		}));
 		mark(t0, "kernel created");
 		const controller = new AbortController();
@@ -106,8 +102,6 @@ async function boot(ctx: DurableObjectState, env: Env) {
 			mark(t0, "guest provisioned");
 			volumes.set(vm, programs);
 			if (net) networks.set(vm, net);
-			host.attach(vm);
-			bridges.set(vm, host);
 			return vm;
 		} catch (error) {
 			await vm.stop();
@@ -190,7 +184,7 @@ export class GuestSession extends RpcTarget {
 	#pending: (Promise<ReadableStreamReadResult<Uint8Array>> | undefined)[] = [];
 	readonly started = Date.now();
 	lastInput = this.started;
-	constructor(private child: Pty | Subprocess, motd: boolean, private release: () => Promise<void>, private ctx: DurableObjectState, private programs?: ProgramVolume, private net?: GuestNetwork, private host?: HostBridge) {
+	constructor(private child: Pty | Subprocess, motd: boolean, private release: () => Promise<void>, private ctx: DurableObjectState, private programs?: ProgramVolume, private net?: GuestNetwork) {
 		super();
 		if ("stdin" in child) {
 			this.#input = child.stdin.getWriter();
@@ -212,7 +206,7 @@ export class GuestSession extends RpcTarget {
 		// While this request waits for output, it also fetches any program
 		// chunk the guest is blocked on (program-disk.ts).
 		const pending = this.#pending[fd] ??= reader.read();
-		const pumps = [this.programs, this.net, this.host].filter((p): p is ProgramVolume | GuestNetwork | HostBridge => p != null);
+		const pumps = [this.programs, this.net].filter((p): p is ProgramVolume | GuestNetwork => p != null);
 		for (;;) {
 			const result = pumps.length
 				? await Promise.race([pending, ...pumps.map(p => p.needed().then(() => undefined))])
@@ -305,7 +299,7 @@ export class VM extends DurableObject<Env> {
 			const session = new GuestSession(child, options.kind === "shell", () => {
 				this.#sessions.delete(session);
 				return this.#stopIfEmpty();
-			}, this.ctx, volumes.get(vm), networks.get(vm), bridges.get(vm));
+			}, this.ctx, volumes.get(vm), networks.get(vm));
 			this.#sessions.add(session);
 			// OpenSSH may close the transport as soon as it receives exit-status.
 			// Let the actor finish cleanup even if the gateway's final RPC is lost.
@@ -344,8 +338,6 @@ export class VM extends DurableObject<Env> {
 			}
 		}
 	}
-	/** One guest invocation of a host command (host/bridge.ts). */
-	runHostJob(token: string) { return runHostJob(token); }
 	async alarm() {
 		const now = Date.now();
 		for (const session of this.#sessions) {

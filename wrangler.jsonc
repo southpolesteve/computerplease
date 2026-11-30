@@ -9,7 +9,6 @@
   "compatibility_flags": [
     "no_handle_cross_request_promise_resolution"
   ],
-  "ai": { "binding": "AI" },
   "define": {
     "import.meta.url": "\"file:///unkernel/index.js\""
   },
